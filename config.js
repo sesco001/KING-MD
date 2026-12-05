@@ -46,7 +46,7 @@ const defaultSettings = {
 // If NOT, use SQLite (Panel/VPS) and sync owner from set.js.
 const usePostgres = !!process.env.DATABASE_URL;
 
-let initializeDatabase, getSettings, updateSetting, addSudoOwner, removeSudoOwner, getSudoOwners, isSudoOwner, addBadword, removeBadword, getBadwords;
+let initializeDatabase, getSettings, updateSetting, addSudoOwner, removeSudoOwner, getSudoOwners, isSudoOwner, addBadword, removeBadword, getBadwords, saveViewOnceMedia, getViewOnceMedia;
 
 if (usePostgres) {
   // ==========================================================
@@ -65,6 +65,7 @@ if (usePostgres) {
       await client.query(`CREATE TABLE IF NOT EXISTS bot_settings (id SERIAL PRIMARY KEY, key TEXT UNIQUE NOT NULL, value TEXT NOT NULL);`);
       await client.query(`CREATE TABLE IF NOT EXISTS sudo_owners (id SERIAL PRIMARY KEY, number TEXT UNIQUE NOT NULL);`);
       await client.query(`CREATE TABLE IF NOT EXISTS badwords (id SERIAL PRIMARY KEY, word TEXT UNIQUE NOT NULL);`);
+      await client.query(`CREATE TABLE IF NOT EXISTS view_once_media (id SERIAL PRIMARY KEY, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, type TEXT NOT NULL, caption TEXT DEFAULT '', mimetype TEXT DEFAULT '', ptt BOOLEAN DEFAULT FALSE, media BYTEA NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW(), UNIQUE(chat_id, message_id));`);
 
       for (const [key, value] of Object.entries(defaultSettings)) {
         await client.query(`INSERT INTO bot_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING;`, [key, value]);
@@ -83,6 +84,8 @@ if (usePostgres) {
   addBadword = async function(word) { const client = await pool.connect(); try { await client.query(`INSERT INTO badwords (word) VALUES ($1) ON CONFLICT DO NOTHING`, [word.toLowerCase()]); return true; } catch (err) { return false; } finally { client.release(); } };
   removeBadword = async function(word) { const client = await pool.connect(); try { await client.query(`DELETE FROM badwords WHERE word = $1`, [word.toLowerCase()]); return true; } catch (err) { return false; } finally { client.release(); } };
   getBadwords = async function() { const client = await pool.connect(); try { const res = await client.query(`SELECT word FROM badwords`); return res.rows.map(r => r.word); } catch (err) { return []; } finally { client.release(); } };
+  saveViewOnceMedia = async function(data) { const client = await pool.connect(); try { await client.query(`INSERT INTO view_once_media (chat_id, message_id, type, caption, mimetype, ptt, media) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (chat_id, message_id) DO UPDATE SET type = EXCLUDED.type, caption = EXCLUDED.caption, mimetype = EXCLUDED.mimetype, ptt = EXCLUDED.ptt, media = EXCLUDED.media, created_at = NOW()`, [data.chatId, data.messageId, data.type, data.caption || '', data.mimetype || '', Boolean(data.ptt), data.buffer]); return true; } catch (err) { console.error('[VIEW-ONCE CACHE] PostgreSQL save failed:', err.message); return false; } finally { client.release(); } };
+  getViewOnceMedia = async function(chatId, messageId) { const client = await pool.connect(); try { const res = await client.query(`SELECT type, caption, mimetype, ptt, media FROM view_once_media WHERE chat_id = $1 AND message_id = $2 LIMIT 1`, [chatId, messageId]); if (!res.rows[0]) return null; return { ...res.rows[0], buffer: Buffer.from(res.rows[0].media) }; } catch (err) { console.error('[VIEW-ONCE CACHE] PostgreSQL read failed:', err.message); return null; } finally { client.release(); } };
 
 } else {
   // ==========================================================
@@ -108,6 +111,7 @@ if (usePostgres) {
       await query(`CREATE TABLE IF NOT EXISTS bot_settings (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL, value TEXT NOT NULL);`);
       await query(`CREATE TABLE IF NOT EXISTS sudo_owners (id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT UNIQUE NOT NULL);`);
       await query(`CREATE TABLE IF NOT EXISTS badwords (id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT UNIQUE NOT NULL);`);
+      await query(`CREATE TABLE IF NOT EXISTS view_once_media (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, type TEXT NOT NULL, caption TEXT DEFAULT '', mimetype TEXT DEFAULT '', ptt INTEGER DEFAULT 0, media BLOB NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE(chat_id, message_id));`);
 
       // 1. Sync Default Settings
       for (const [key, value] of Object.entries(defaultSettings)) {
@@ -138,6 +142,8 @@ if (usePostgres) {
   addBadword = async function(word) { try { await query(`INSERT OR IGNORE INTO badwords (word) VALUES (?)`, [word.toLowerCase()]); return true; } catch (err) { return false; } };
   removeBadword = async function(word) { try { await query(`DELETE FROM badwords WHERE word = ?`, [word.toLowerCase()]); return true; } catch (err) { return false; } };
   getBadwords = async function() { try { const rows = await query(`SELECT word FROM badwords`); return rows.map(r => r.word); } catch (err) { return []; } };
+  saveViewOnceMedia = async function(data) { try { await query(`INSERT INTO view_once_media (chat_id, message_id, type, caption, mimetype, ptt, media) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chat_id, message_id) DO UPDATE SET type = excluded.type, caption = excluded.caption, mimetype = excluded.mimetype, ptt = excluded.ptt, media = excluded.media, created_at = CURRENT_TIMESTAMP`, [data.chatId, data.messageId, data.type, data.caption || '', data.mimetype || '', data.ptt ? 1 : 0, data.buffer]); return true; } catch (err) { console.error('[VIEW-ONCE CACHE] SQLite save failed:', err.message); return false; } };
+  getViewOnceMedia = async function(chatId, messageId) { try { const rows = await query(`SELECT type, caption, mimetype, ptt, media FROM view_once_media WHERE chat_id = ? AND message_id = ? LIMIT 1`, [chatId, messageId]); if (!rows[0]) return null; return { ...rows[0], buffer: Buffer.isBuffer(rows[0].media) ? rows[0].media : Buffer.from(rows[0].media) }; } catch (err) { console.error('[VIEW-ONCE CACHE] SQLite read failed:', err.message); return null; } };
 }
 
 module.exports = {
@@ -150,5 +156,7 @@ module.exports = {
   isSudoOwner,
   addBadword,
   removeBadword,
-  getBadwords
+  getBadwords,
+  saveViewOnceMedia,
+  getViewOnceMedia
 };
