@@ -40,7 +40,7 @@ Use this guide if you are deploying on **Pterodactyl, Plesk, Render, or a VPS**.
 
 ### **Step 1: Upload Files**
 * Download this repository or clone it into your panel.
-* Ensure **Node.js 18+** is installed on your server.
+* Ensure **Node.js 20+** is installed (wolfsocket requires Node 20+) on your server.
 
 ### **Step 2: Create Configuration File**
 1.  Go to your file manager.
